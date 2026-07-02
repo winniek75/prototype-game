@@ -1,0 +1,19 @@
+{
+  "name": "questverse-prototype",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Questverse (クエストバース) Stage 1 playable prototype — Act 1: The Water Arc",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "phaser": "^3.87.0"
+  },
+  "devDependencies": {
+    "typescript": "~5.6.3",
+    "vite": "^5.4.11"
+  }
+}
