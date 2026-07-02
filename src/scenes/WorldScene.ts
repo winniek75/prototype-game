@@ -1,24 +1,29 @@
 /**
- * WorldScene — 中央の島(第一幕)。
+ * WorldScene v0.3 — 中央の島(第一幕)
  *
- * 実装範囲: Act 1 Storyboard v1.0 の S1〜S15(最初の60分)
- *   A. 漂着と渇き   S1〜S4   (海水の失敗)
- *   B. 水の発見     S5〜S9   (椰子・貝・実験の種蒔き)
- *   C. 暮らしの兆し  S10〜S11 (流木・乾草・火打ち石)
- *   D. はじめての夜  S12〜S13 (火起こし・夜越え)
- *   E. ご褒美の朝    S14〜S15 (塩の発見・雨)
+ * v0.3 の変更:
+ *  - 背景を「チル&ポップ」に統一: 丸い島、やわらかい海、さざなみ、木・花・小石のデコレーション
+ *  - 世界に散らばるアイテムを自由に拾える(えだ・くさ・かいがら・きのみ・はっぱ・いし など)
+ *  - インベントリバー(UIScene)からアイテムを「つかう」→ 物語が進む
+ *      やしのみ → わって のむ(うつわ入手)
+ *      からのうつわ → 潮だまりで くむ → うみみずのうつわ
+ *      うみみずのうつわ → たいらな いわに おく(実験の種蒔き)
+ *      くさ+ひうちいし → 岩陰で ひを おこす(くさ消費)
  *
- * Stage 1 v1.1 反映済み:
- *   - LE-00009 に「はい(灰)」の語を保存(Stage 2 薬草畑への長距離伏線)
- *   - あおいの気配 4回(足跡・見晴台の影・森のざわめき・朝の人影)
+ * 物語フロー(S1〜S15)・Log・★ふしぎは v0.1〜0.2 と同じ。
  */
 
 import Phaser from 'phaser';
 import { G, bus } from '../state';
+import { ITEMS } from '../items';
 import { UIScene, ChoiceOption } from './UIScene';
 
-const WORLD_W = 1600;
-const WORLD_H = 1200;
+const WORLD_W = 1800;
+const WORLD_H = 1240;
+const CX = 900; // 島の中心
+const CY = 620;
+const RX = 620; // 島の半径
+const RY = 460;
 const FONT = '"Hiragino Maru Gothic ProN", "BIZ UDGothic", "Yu Gothic", sans-serif';
 
 interface Poi {
@@ -29,7 +34,15 @@ interface Poi {
   radius: number;
   active: () => boolean;
   onInteract: () => Promise<void>;
-  obj?: Phaser.GameObjects.GameObject;
+}
+
+/** 拾えるアイテムの配置定義 */
+interface PickupDef {
+  item: string;
+  x: number;
+  y: number;
+  texture: string;
+  scale?: number;
 }
 
 export class WorldScene extends Phaser.Scene {
@@ -37,12 +50,16 @@ export class WorldScene extends Phaser.Scene {
   private cursors!: Phaser.Types.Input.Keyboard.CursorKeys;
   private wasd!: Record<string, Phaser.Input.Keyboard.Key>;
   private pois: Poi[] = [];
-  private prompt!: Phaser.GameObjects.Text;
+  private promptC!: Phaser.GameObjects.Container;
+  private promptText!: Phaser.GameObjects.Text;
+  private promptBg!: Phaser.GameObjects.Graphics;
+  private promptLabel = '';
   private nearPoi: Poi | null = null;
   private tint!: Phaser.GameObjects.Rectangle;
   private rainGroup?: Phaser.GameObjects.Group;
   private campfireSprite?: Phaser.GameObjects.Image;
   private shellSparkle?: Phaser.GameObjects.Particles.ParticleEmitter;
+  private experimentSprite?: Phaser.GameObjects.Image;
 
   private get ui(): UIScene {
     return this.scene.get('ui') as UIScene;
@@ -57,29 +74,204 @@ export class WorldScene extends Phaser.Scene {
     this.buildTerrain();
     this.buildPlayer();
     this.buildPois();
+    this.buildPickups();
     this.buildOverlays();
     this.startClock();
+    bus.removeAllListeners('use-item');
+    bus.on('use-item', (id: string) => this.useItem(id));
     this.runOpening();
   }
 
   // ─────────────────────────────────────────
-  // 地形
+  // 地形: 丸い島(チル&ポップ)
   // ─────────────────────────────────────────
   private buildTerrain() {
-    // 海(全面) → 砂 → 草地 → 森
+    // 海(全面タイル)
     for (let y = 0; y < WORLD_H; y += 64) {
       for (let x = 0; x < WORLD_W; x += 64) {
-        let key = 'sand';
-        if (x < 256) key = 'sea';
-        else if (x >= 1216 && x < 1408) key = 'grassland';
-        else if (x >= 1408) key = 'forest';
-        this.add.image(x + 32, y + 32, key);
+        this.add.image(x + 32, y + 32, 'sea');
       }
     }
-    // 波打ち際
-    this.add.rectangle(256, WORLD_H / 2, 10, WORLD_H, 0xd9f1f6, 0.55);
-    this.physics.world.setBounds(280, 40, WORLD_W - 280 - 200, WORLD_H - 80);
+
+    const g = this.add.graphics().setDepth(1);
+    // 浅瀬(島のまわりの明るい輪)
+    g.fillStyle(0xb8e2ea, 0.9).fillEllipse(CX, CY, RX * 2 + 90, RY * 2 + 90);
+    // 濡れた砂の縁
+    g.fillStyle(0xe4cf9e, 1).fillEllipse(CX, CY, RX * 2 + 26, RY * 2 + 26);
+    // 砂浜
+    g.fillStyle(0xf3e2b8, 1).fillEllipse(CX, CY, RX * 2, RY * 2);
+    // 内側の草地(まるく、少し東寄り)
+    g.fillStyle(0xa9d494, 1).fillEllipse(CX + 130, CY - 10, 760, 580);
+    g.fillStyle(0xb6dda2, 1).fillEllipse(CX + 60, CY - 60, 420, 320);
+
+    // 草地の斑(濃淡でふかふか感)
+    g.fillStyle(0x9cc986, 0.7);
+    for (let i = 0; i < 60; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const r = Math.random();
+      const x = CX + 130 + Math.cos(a) * 360 * r;
+      const y = CY - 10 + Math.sin(a) * 270 * r;
+      g.fillCircle(x, y, 6 + Math.random() * 10);
+    }
+    // 砂浜の貝がら模様
+    g.fillStyle(0xe8d5a4, 0.8);
+    for (let i = 0; i < 40; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const x = CX + Math.cos(a) * (RX - 90) * (0.75 + Math.random() * 0.25);
+      const y = CY + Math.sin(a) * (RY - 90) * (0.75 + Math.random() * 0.25);
+      g.fillCircle(x, y, 3 + Math.random() * 4);
+    }
+
+    // 小道(拠点をつなぐ砂の点々 — ぽこポケの道イメージ)
+    const path: Array<[number, number]> = [
+      [600, 620], [700, 380], [860, 460], [1000, 540],
+      [1060, 700], [980, 860], [940, 980]
+    ];
+    const path2: Array<[number, number]> = [
+      [600, 620], [500, 560], [470, 590]
+    ];
+    const drawPath = (pts: Array<[number, number]>) => {
+      for (let i = 0; i < pts.length - 1; i++) {
+        const [x1, y1] = pts[i];
+        const [x2, y2] = pts[i + 1];
+        const steps = Math.ceil(Phaser.Math.Distance.Between(x1, y1, x2, y2) / 26);
+        for (let s = 0; s <= steps; s++) {
+          const t = s / steps;
+          const jx = (Math.random() - 0.5) * 8;
+          const jy = (Math.random() - 0.5) * 8;
+          g.fillStyle(0xecd9a8, 0.95).fillEllipse(
+            x1 + (x2 - x1) * t + jx,
+            y1 + (y2 - y1) * t + jy,
+            22,
+            14
+          );
+        }
+      }
+    };
+    drawPath(path);
+    drawPath(path2);
+
+    // さざなみ(浜の縁で明滅する輪)
+    for (let i = 0; i < 7; i++) {
+      const a = (i / 7) * Math.PI * 2 + 0.4;
+      const wx = CX + Math.cos(a) * (RX + 55);
+      const wy = CY + Math.sin(a) * (RY + 55);
+      const w = this.add
+        .image(wx, wy, 'wave')
+        .setDepth(1)
+        .setAlpha(0)
+        .setScale(0.8)
+        .setRotation(a + Math.PI / 2);
+      this.tweens.add({
+        targets: w,
+        alpha: { from: 0, to: 0.8 },
+        scale: 1.05,
+        duration: 1500,
+        delay: i * 420,
+        yoyo: true,
+        repeat: -1,
+        hold: 300
+      });
+    }
+
+    // 東側の森+島のあちこちに まるい木
+    const forest: Array<[number, number]> = [
+      [1370, 480], [1440, 560], [1350, 620], [1430, 700],
+      [1330, 760], [1400, 830], [1280, 540], [1300, 850],
+      // 草地の中にもぽつぽつ
+      [880, 560], [1150, 440], [1060, 820], [790, 760], [1220, 640]
+    ];
+    forest.forEach(([x, y]) => {
+      this.add.image(x, y + 30, 'shadow').setDepth(2);
+      const t = this.add.image(x, y, 'tree').setDepth(y / 100 + 3);
+      this.tweens.add({
+        targets: t,
+        angle: { from: -1.2, to: 1.2 },
+        duration: 2400 + Math.random() * 1200,
+        yoyo: true,
+        repeat: -1,
+        ease: 'Sine.InOut'
+      });
+    });
+
+    // 柵つきの ちいさな畑(1枚目の菜園イメージ・眺めるだけの背景)
+    const gx = 1100;
+    const gy = 580;
+    for (let i = 0; i < 3; i++) {
+      this.add.image(gx - 48 + i * 48, gy - 44, 'fence').setDepth(3);
+      this.add.image(gx - 48 + i * 48, gy + 44, 'fence').setDepth(4);
+    }
+    for (let r = 0; r < 2; r++) {
+      this.add.image(gx, gy - 16 + r * 34, 'soil').setDepth(3).setScale(1.6, 1);
+      for (let i = 0; i < 3; i++) {
+        this.add.image(gx - 34 + i * 34, gy - 22 + r * 34, 'veggie').setDepth(4);
+      }
+    }
+
+    // デコレーション: 花・小石・茂み(増量)
+    const deco: Array<[string, number, number]> = [
+      ['flower1', 980, 520], ['flower2', 1040, 560], ['flower1', 880, 480],
+      ['flower2', 1120, 620], ['flower1', 1180, 700], ['flower2', 960, 700],
+      ['flower1', 820, 640], ['flower2', 1080, 460],
+      ['flower1', 920, 620], ['flower2', 860, 700], ['flower1', 1010, 760],
+      ['flower2', 1140, 780], ['flower1', 1250, 700], ['flower2', 940, 440],
+      ['flower1', 760, 560], ['flower2', 1200, 500], ['flower1', 1090, 720],
+      ['pebble', 560, 620], ['pebble', 700, 880], ['pebble', 1220, 880],
+      ['pebble', 480, 720], ['pebble', 640, 420], ['pebble', 560, 440],
+      ['pebble', 760, 1000], ['pebble', 1120, 300],
+      ['bush', 1160, 480], ['bush', 860, 760], ['bush', 1240, 760],
+      ['bush', 940, 500], ['bush', 1050, 400], ['bush', 800, 460]
+    ];
+    deco.forEach(([key, x, y]) => this.add.image(x, y, key).setDepth(2));
+
+    // ちょうちょ(草地をふわふわ)
+    for (let i = 0; i < 3; i++) {
+      const b = this.add
+        .image(900 + Math.random() * 300, 500 + Math.random() * 250, 'butterfly')
+        .setDepth(20);
+      this.tweens.add({
+        targets: b,
+        scaleX: { from: 1, to: 0.3 },
+        duration: 180,
+        yoyo: true,
+        repeat: -1
+      });
+      const flutter = () => {
+        this.tweens.add({
+          targets: b,
+          x: 820 + Math.random() * 420,
+          y: 440 + Math.random() * 340,
+          duration: 2600 + Math.random() * 2000,
+          ease: 'Sine.InOut',
+          onComplete: flutter
+        });
+      };
+      flutter();
+    }
+
+    // カニ(浜辺をのんびり横歩き)
+    for (let i = 0; i < 2; i++) {
+      const c = this.add
+        .image(480 + Math.random() * 200, 760 + Math.random() * 140, 'crab')
+        .setDepth(5);
+      const scuttle = () => {
+        this.tweens.add({
+          targets: c,
+          x: 420 + Math.random() * 320,
+          y: 700 + Math.random() * 220,
+          duration: 3000 + Math.random() * 2500,
+          ease: 'Sine.InOut',
+          delay: 800 + Math.random() * 1500,
+          onComplete: scuttle
+        });
+      };
+      scuttle();
+    }
+
+    this.physics.world.setBounds(CX - RX + 60, CY - RY + 60, RX * 2 - 120, RY * 2 - 120);
     this.cameras.main.setBounds(0, 0, WORLD_W, WORLD_H);
+    // カメラを寄せて密度を上げる(ぽこポケ的な近さ)
+    this.cameras.main.setZoom(1.45);
   }
 
   private buildPlayer() {
@@ -89,20 +281,32 @@ export class WorldScene extends Phaser.Scene {
     this.cursors = this.input.keyboard!.createCursorKeys();
     this.wasd = this.input.keyboard!.addKeys('W,A,S,D,E') as any;
 
-    this.prompt = this.add
-      .text(0, 0, '', {
-        fontFamily: FONT,
-        fontSize: '15px',
-        color: '#3d3428',
-        backgroundColor: '#faf5e6dd',
-        padding: { x: 8, y: 4 }
-      })
+    this.promptBg = this.add.graphics();
+    this.promptText = this.add
+      .text(0, 0, '', { fontFamily: FONT, fontSize: '15px', color: '#4a3f2e' })
+      .setOrigin(0.5);
+    this.promptC = this.add
+      .container(0, 0, [this.promptBg, this.promptText])
       .setDepth(40)
       .setVisible(false);
   }
 
+  private showPrompt(label: string, x: number, y: number) {
+    if (label !== this.promptLabel) {
+      this.promptLabel = label;
+      this.promptText.setText(label);
+      const w = this.promptText.width + 30;
+      this.promptBg
+        .clear()
+        .fillStyle(0xe0cba4, 1)
+        .fillRoundedRect(-w / 2, -16, w, 32, 16)
+        .fillStyle(0xfff8ec, 1)
+        .fillRoundedRect(-w / 2 + 2, -14, w - 4, 28, 14);
+    }
+    this.promptC.setVisible(true).setPosition(x, y);
+  }
+
   private buildOverlays() {
-    // 昼夜の色調オーバーレイ(カメラ固定)
     this.tint = this.add
       .rectangle(480, 320, 960, 640, 0x1a2440, 0)
       .setScrollFactor(0)
@@ -110,14 +314,180 @@ export class WorldScene extends Phaser.Scene {
   }
 
   // ─────────────────────────────────────────
-  // インタラクションポイント(IP v1.0 の抜粋実装)
+  // 拾えるアイテム(自由取得)
+  // ─────────────────────────────────────────
+  private buildPickups() {
+    const defs: PickupDef[] = [
+      { item: 'えだ', x: 660, y: 950, texture: 'stick' },
+      { item: 'えだ', x: 840, y: 400, texture: 'stick' },
+      { item: 'かいがら', x: 520, y: 800, texture: 'shells', scale: 0.7 },
+      { item: 'かいがら', x: 610, y: 500, texture: 'shells', scale: 0.6 },
+      { item: 'かわいたくさ', x: 1050, y: 980, texture: 'drygrass' },
+      { item: 'かわいたくさ', x: 970, y: 890, texture: 'drygrass' },
+      { item: 'かわいたくさ', x: 1130, y: 920, texture: 'drygrass' },
+      { item: 'ひうちいし', x: 1140, y: 970, texture: 'flint' },
+      { item: 'おおきなはっぱ', x: 780, y: 560, texture: 'leafplant' },
+      { item: 'おおきなはっぱ', x: 1010, y: 660, texture: 'leafplant' }
+    ];
+    defs.forEach((d) => this.spawnPickup(d));
+
+    // きのみの茂み(3回まで摘める)
+    this.spawnBerryBush(1160, 540);
+    this.spawnBerryBush(900, 790);
+  }
+
+  private spawnPickup(d: PickupDef) {
+    this.add.image(d.x, d.y + 14, 'shadow').setDepth(2).setScale((d.scale ?? 1) * 0.8);
+    const s = this.add.image(d.x, d.y, d.texture).setDepth(5).setScale(d.scale ?? 1);
+    // ゆらゆら
+    this.tweens.add({
+      targets: s,
+      y: d.y - 3,
+      duration: 1100 + Math.random() * 600,
+      yoyo: true,
+      repeat: -1,
+      ease: 'Sine.InOut'
+    });
+    let taken = false;
+    this.addPoi({
+      id: `pickup-${d.item}-${d.x}`,
+      x: d.x,
+      y: d.y,
+      radius: 60,
+      label: `${ITEMS[d.item].icon} ひろう`,
+      active: () => !taken,
+      onInteract: async () => {
+        taken = true;
+        this.popToInventory(s, d.item);
+        // 拾い物系の初回メッセージ
+        this.firstPickupNote(d.item);
+      }
+    });
+  }
+
+  private spawnBerryBush(x: number, y: number) {
+    this.add.image(x, y + 16, 'shadow').setDepth(2);
+    const s = this.add.image(x, y, 'berrybush').setDepth(5);
+    let left = 3;
+    this.addPoi({
+      id: `berry-${x}`,
+      x,
+      y,
+      radius: 62,
+      label: '🫐 つむ',
+      active: () => left > 0,
+      onInteract: async () => {
+        left--;
+        G.gain('きのみ');
+        this.ui.notify(`🫐 きのみ を つんだ(のこり ${left})`);
+        this.tweens.add({ targets: s, scale: 1.1, duration: 110, yoyo: true });
+        if (left === 0) s.setTexture('bush');
+        if (!G.has('berryNoted')) {
+          G.set('berryNoted');
+          await this.ui.say(['ちいさな きのみが なっている。', 'あかるい むらさきいろ。']);
+        }
+        G.addMinutes(10);
+      }
+    });
+  }
+
+  /** アイテムがぽこっと浮いてインベントリへ飛ぶ */
+  private popToInventory(s: Phaser.GameObjects.Image, item: string) {
+    this.tweens.add({
+      targets: s,
+      y: s.y - 34,
+      scale: s.scale * 1.15,
+      duration: 200,
+      ease: 'Back.Out',
+      onComplete: () => {
+        this.tweens.add({
+          targets: s,
+          alpha: 0,
+          scale: 0.3,
+          duration: 220,
+          onComplete: () => s.destroy()
+        });
+      }
+    });
+    G.gain(item);
+    this.ui.notify(`${ITEMS[item].icon} ${ITEMS[item].name} を てにいれた`);
+    G.addMinutes(10);
+  }
+
+  private async firstPickupNote(item: string) {
+    const notes: Record<string, string[]> = {
+      えだ: ['ちょうど よさそうな ながさだ。', 'たたいたり、もやしたり できそう。'],
+      かいがら: ['てのひらに、ちょうど おさまる。'],
+      かわいたくさ: ['カサカサと、かわいた おと。'],
+      ひうちいし: ['かたくて、つめたい いし。', 'うちつけたら、ひばなが とぶかも。'],
+      おおきなはっぱ: ['てのひらより おおきい はっぱだ。']
+    };
+    const flag = `note-${item}`;
+    if (notes[item] && !G.has(flag)) {
+      G.set(flag);
+      await this.ui.say(notes[item]);
+      if (item === 'かいがら') {
+        G.addLog({
+          id: 'LE-00004',
+          type: 'discovery',
+          title: 'かいがら',
+          body: 'かいの からは うつわに なる。',
+          pending: 'やしの からと にている?'
+        });
+      }
+    }
+  }
+
+  // ─────────────────────────────────────────
+  // インベントリからの「つかう」
+  // ─────────────────────────────────────────
+  private async useItem(id: string) {
+    if (this.ui.busy || G.has('ended')) return;
+    switch (id) {
+      case 'やしのみ': {
+        G.remove('やしのみ');
+        G.gain('からのうつわ');
+        await this.ui.say(['からを わると、なかに みず。', 'あまい。つめたい。', '……いきかえる。']);
+        if (!G.find('LE-00003')) {
+          G.addLog({
+            id: 'LE-00003',
+            type: 'discovery',
+            title: 'やしの み',
+            body: 'なかに みず。あまい、つめたい。\nからは じょうぶ。うつわに なりそう。',
+            pending: 'からは なにに つかえる?'
+          });
+        }
+        G.addMinutes(20);
+        break;
+      }
+      case 'きのみ': {
+        G.remove('きのみ');
+        await this.ui.say(['きのみを たべた。', 'すこし すっぱい。でも、おいしい。']);
+        G.addMinutes(10);
+        break;
+      }
+      case 'うみみずのうつわ': {
+        await this.ui.say(['ちょっとだけ、なめてみた。', '……やっぱり しょっぱい。', 'ひあたりの いい、たいらな いわにでも おいてみようか。']);
+        break;
+      }
+      default: {
+        const def = ITEMS[id];
+        if (def) await this.ui.say([def.desc]);
+      }
+    }
+  }
+
+  // ─────────────────────────────────────────
+  // インタラクションポイント
   // ─────────────────────────────────────────
   private buildPois() {
-    const img = (x: number, y: number, key: string, depth = 5) =>
-      this.add.image(x, y, key).setDepth(depth);
+    const img = (x: number, y: number, key: string, depth = 5) => {
+      this.add.image(x, y + 20, 'shadow').setDepth(2);
+      return this.add.image(x, y, key).setDepth(depth);
+    };
 
     // IP-04 潮だまり(海水)
-    img(420, 500, 'tidepool', 3);
+    this.add.image(420, 500, 'tidepool').setDepth(3);
     this.addPoi({
       id: 'tidepool',
       x: 420,
@@ -129,7 +499,15 @@ export class WorldScene extends Phaser.Scene {
     });
 
     // IP-01 椰子の木
-    img(700, 300, 'palm', 6);
+    const palm = img(700, 300, 'palm', 6);
+    this.tweens.add({
+      targets: palm,
+      angle: { from: -1.5, to: 1.5 },
+      duration: 2600,
+      yoyo: true,
+      repeat: -1,
+      ease: 'Sine.InOut'
+    });
     this.addPoi({
       id: 'palm',
       x: 700,
@@ -140,44 +518,20 @@ export class WorldScene extends Phaser.Scene {
       onInteract: () => this.ipPalm()
     });
 
-    // IP-03 貝とカニ
-    img(520, 800, 'shells', 4);
+    // S9 実験ポイント(たいらな いわ)
+    this.add.image(470, 596, 'pebble').setDepth(3).setScale(2.6);
     this.addPoi({
-      id: 'shells',
-      x: 520,
-      y: 800,
-      radius: 70,
-      label: 'かいがら',
-      active: () => !G.has('shellDone'),
-      onInteract: () => this.ipShells()
-    });
-
-    // IP-02 流木
-    img(660, 950, 'driftwood', 4);
-    this.addPoi({
-      id: 'driftwood',
-      x: 660,
-      y: 950,
-      radius: 70,
-      label: 'りゅうぼく',
-      active: () => !G.hasItem('棒'),
-      onInteract: () => this.ipDriftwood()
-    });
-
-    // S9 実験ポイント(殻+海水) — 潮だまりの近くの平岩
-    this.addPoi({
-      id: 'experiment',
+      id: 'flatrock',
       x: 470,
-      y: 580,
-      radius: 70,
+      y: 590,
+      radius: 66,
       label: 'たいらな いわ',
-      active: () =>
-        G.hasItem('からのうつわ') && !G.has('experimentPlaced'),
-      onInteract: () => this.ipExperiment()
+      active: () => !G.has('experimentPlaced'),
+      onInteract: () => this.ipFlatRock()
     });
 
     // IP-06 砂の足跡(あおいの気配 その1)
-    img(1000, 420, 'footprints', 3);
+    this.add.image(1000, 420, 'footprints').setDepth(3);
     this.addPoi({
       id: 'footprints',
       x: 1000,
@@ -189,11 +543,11 @@ export class WorldScene extends Phaser.Scene {
     });
 
     // IP-17 見晴台(あおいの気配 その2)
-    img(1330, 240, 'lookout', 5);
+    img(1250, 330, 'lookout', 5);
     this.addPoi({
       id: 'lookout',
-      x: 1330,
-      y: 250,
+      x: 1250,
+      y: 340,
       radius: 90,
       label: 'たかい ばしょ',
       active: () => !G.has('lookoutSeen'),
@@ -203,7 +557,7 @@ export class WorldScene extends Phaser.Scene {
     // 森の縁(あおいの気配 その3)
     this.addPoi({
       id: 'forestedge',
-      x: 1300,
+      x: 1310,
       y: 700,
       radius: 80,
       label: 'もりの いりぐち',
@@ -211,36 +565,12 @@ export class WorldScene extends Phaser.Scene {
       onInteract: () => this.ipForestEdge()
     });
 
-    // IP-19 乾いた草(岩場・夕方以降に目立つ)
-    img(1050, 1000, 'drygrass', 4);
-    this.addPoi({
-      id: 'drygrass',
-      x: 1050,
-      y: 1000,
-      radius: 70,
-      label: 'かわいた くさ',
-      active: () => !G.hasItem('かわいたくさ'),
-      onInteract: () => this.ipDryGrass()
-    });
-
-    // IP-16 火打ち石
-    img(1180, 1060, 'flint', 4);
-    this.addPoi({
-      id: 'flint',
-      x: 1180,
-      y: 1060,
-      radius: 70,
-      label: 'ひかる いし',
-      active: () => !G.hasItem('ひうちいし'),
-      onInteract: () => this.ipFlint()
-    });
-
     // IP-18 岩陰(寝床・火起こし・夜越え)
-    img(950, 1100, 'rockshelter', 5);
+    img(940, 1000, 'rockshelter', 5);
     this.addPoi({
       id: 'shelter',
-      x: 950,
-      y: 1080,
+      x: 940,
+      y: 990,
       radius: 100,
       label: 'いわかげ',
       active: () => true,
@@ -253,7 +583,7 @@ export class WorldScene extends Phaser.Scene {
   }
 
   // ─────────────────────────────────────────
-  // 時計・昼夜・スケジュールイベント
+  // 時計・昼夜
   // ─────────────────────────────────────────
   private startClock() {
     this.time.addEvent({
@@ -285,7 +615,6 @@ export class WorldScene extends Phaser.Scene {
     this.tint.setFillStyle(color, alpha);
   }
 
-  /** 火なしで深夜になった場合(失敗B・身体的失敗) */
   private async checkColdNight() {
     const h = G.minutes / 60;
     if (
@@ -320,14 +649,13 @@ export class WorldScene extends Phaser.Scene {
     cam.fadeIn(1600, 250, 240, 220);
     this.ui.busy = true;
 
-    // タイトル(静かに表示され、消える)
     const title = this.add
       .text(480, 250, 'Questverse', {
         fontFamily: FONT,
         fontSize: '46px',
-        color: '#faf5e6',
-        stroke: '#7d6b4a',
-        strokeThickness: 4
+        color: '#fff8ec',
+        stroke: '#c9a86a',
+        strokeThickness: 5
       })
       .setOrigin(0.5)
       .setScrollFactor(0)
@@ -337,7 +665,9 @@ export class WorldScene extends Phaser.Scene {
       .text(480, 305, 'みつけて、そだてて、ひろげよう!', {
         fontFamily: FONT,
         fontSize: '18px',
-        color: '#faf5e6'
+        color: '#fff8ec',
+        stroke: '#c9a86a',
+        strokeThickness: 3
       })
       .setOrigin(0.5)
       .setScrollFactor(0)
@@ -354,11 +684,11 @@ export class WorldScene extends Phaser.Scene {
     this.ui.busy = false;
     await this.ui.say(['なみが、あしもとに うちよせている。']);
     await this.ui.say(['のどが、からからだ。', 'おきあがって みよう。']);
-    this.ui.notify('やじるしキー / WASD で あるく ・ ちかづいて E で しらべる');
+    this.ui.notify('やじるしキー / WASD で あるく ・ ちかづいて E ・ したの もちものは クリックで つかえる');
   }
 
   // ─────────────────────────────────────────
-  // S3〜S4 海水(IP-04) — 失敗A・学習的失敗
+  // S3〜S4 海水(IP-04)
   // ─────────────────────────────────────────
   private async ipTidepool() {
     if (!G.has('seawaterDone')) {
@@ -393,11 +723,22 @@ export class WorldScene extends Phaser.Scene {
       }
       return;
     }
-    // 再訪(実験の種蒔きへの導線)
-    if (G.hasItem('からのうつわ') && !G.has('experimentPlaced')) {
-      await this.ui.say(['うみの みず。', 'てのひらの、からの うつわ。', '……ちかくの たいらな いわで、なにか できるかも。']);
-    } else {
-      await this.ui.say(['うみの みずだ。のめない。']);
+
+    // 再訪: うつわがあれば汲める(アイテム活用)
+    const canScoop = G.hasItem('からのうつわ') && !G.has('experimentPlaced');
+    const opts: ChoiceOption[] = [
+      { label: 'うつわに うみみずを くむ', disabled: !canScoop },
+      { label: 'ながめる' },
+      { label: 'はなれる' }
+    ];
+    const c = await this.ui.choose(opts);
+    if (c === 0) {
+      G.remove('からのうつわ');
+      G.gain('うみみずのうつわ');
+      await this.ui.say(['うつわに、うみみずを くんだ。', 'すきとおって、ゆれている。']);
+      G.addMinutes(15);
+    } else if (c === 1) {
+      await this.ui.say(['ちいさな さかなが、すっと よこぎった。']);
     }
   }
 
@@ -412,7 +753,7 @@ export class WorldScene extends Phaser.Scene {
     await this.ui.say(['たかい きの うえに、まるい みが なっている。']);
     const opts: ChoiceOption[] = [
       { label: 'ゆすって みる' },
-      { label: 'ぼうで たたく', disabled: !G.hasItem('棒') },
+      { label: 'えだで たたく', disabled: !G.hasItem('えだ') },
       { label: 'みまわす' },
       { label: 'はなれる' }
     ];
@@ -423,102 +764,51 @@ export class WorldScene extends Phaser.Scene {
         await this.ui.say(['ゆすった。', '……びくとも しない。', 'もういちど、つよく ゆすれば おちるかも。']);
         return;
       }
-      await this.dropCoconut();
+      await this.dropCoconuts();
     } else if (c === 1) {
-      await this.ui.say(['ぼうで、みを たたいた。']);
-      await this.dropCoconut();
+      await this.ui.say(['えだで、みを たたいた。']);
+      await this.dropCoconuts();
     } else if (c === 2) {
-      await this.ui.say(['ながい ぼうが あれば、とどきそうだ。', 'はまべに、りゅうぼくが あったような……。']);
+      await this.ui.say(['ながい えだが あれば、とどきそうだ。', 'はまべに おちて いたような……。']);
     }
   }
 
-  private async dropCoconut() {
-    // 実が落ちる
-    const nut = this.add.image(700, 260, 'coconut').setDepth(8);
-    this.tweens.add({
-      targets: nut,
-      y: 400,
-      duration: 500,
-      ease: 'Bounce.Out'
-    });
-    await this.wait(700);
-    await this.ui.say(['ゴトッ。', 'まるい みが、おちてきた。']);
-    const c = await this.ui.choose([
-      { label: 'いしで わって、のんで みる' },
-      { label: 'もって かえる' },
-      { label: 'はなれる' }
-    ]);
-    nut.destroy();
-    if (c === 0) {
-      await this.ui.say(['からを わると、なかに みず。', 'あまい。つめたい。', '……いきかえる。']);
-      G.set('coconutDone');
-      G.gain('からのうつわ');
-      G.addLog({
-        id: 'LE-00003',
-        type: 'discovery',
-        title: 'やしの み',
-        body: 'なかに みず。あまい、つめたい。\nからは じょうぶ。うつわに なりそう。',
-        pending: 'からは なにに つかえる?'
+  /** 椰子の実が2つ落ちて、拾えるアイテムになる */
+  private async dropCoconuts() {
+    G.set('coconutDone');
+    const spots: Array<[number, number]> = [
+      [660, 396],
+      [742, 410]
+    ];
+    for (const [x, y] of spots) {
+      const nut = this.add.image(x, 250, 'coconut').setDepth(8);
+      this.tweens.add({ targets: nut, y, duration: 480, ease: 'Bounce.Out' });
+      this.time.delayedCall(600, () => {
+        nut.destroy();
+        this.spawnPickup({ item: 'やしのみ', x, y, texture: 'coconut' });
       });
-      G.addMinutes(60);
-      this.ui.notify('からの うつわ を てにいれた');
-    } else if (c === 1) {
-      G.set('coconutDone');
-      G.gain('やしのみ');
-      G.gain('からのうつわ');
-      await this.ui.say(['まるい みを、かかえた。', 'おもい。なかで、みずの おとが する。']);
-      G.addLog({
-        id: 'LE-00003',
-        type: 'discovery',
-        title: 'やしの み',
-        body: 'なかで みずの おとが する。',
-        pending: 'からは なにに つかえる?'
-      });
-      G.addMinutes(40);
     }
+    await this.wait(750);
+    await this.ui.say(['ゴト、ゴトッ。', 'まるい みが、ふたつ おちてきた。', 'ひろって、もちものから わって みよう。']);
+    G.addMinutes(30);
   }
 
   // ─────────────────────────────────────────
-  // S8 貝とカニ(IP-03)
+  // S9 たいらな いわ(実験の種蒔き)⭐
   // ─────────────────────────────────────────
-  private async ipShells() {
-    await this.ui.say(['しおだまりの そばに、かいがら。', 'ちいさな カニが、よこを はしって いった。']);
-    const c = await this.ui.choose([
-      { label: 'かいがらを ひろう' },
-      { label: 'カニを おいかける' },
-      { label: 'はなれる' }
-    ]);
-    if (c === 0) {
-      G.set('shellDone');
-      G.gain('かいがら');
-      await this.ui.say(['かいがらを ひろった。', 'てのひらに、ちょうど おさまる。']);
-      G.addLog({
-        id: 'LE-00004',
-        type: 'discovery',
-        title: 'カニと かい',
-        body: 'かいの からは うつわに なる。',
-        pending: 'やしの からと にている?'
-      });
-      G.addMinutes(30);
-    } else if (c === 1) {
-      await this.ui.say(['カニは、いわの すきまに にげこんだ。', 'はやい。']);
-      G.addMinutes(15);
-    }
-  }
-
-  // ─────────────────────────────────────────
-  // S9 実験の種蒔き(IP-04 分岐) ⭐ 第一幕最大の種
-  // ─────────────────────────────────────────
-  private async ipExperiment() {
+  private async ipFlatRock() {
     await this.ui.say(['たいらな いわ。', 'ひざしが、よく あたっている。']);
+    const canPlace = G.hasItem('うみみずのうつわ');
     const c = await this.ui.choose([
-      { label: 'からの うつわに、うみの みずを いれて おく' },
+      { label: 'うみみずの うつわを おく', disabled: !canPlace },
       { label: 'はなれる' }
     ]);
     if (c === 0) {
+      G.remove('うみみずのうつわ');
       G.set('experimentPlaced');
+      this.experimentSprite = this.add.image(470, 574, 'shells').setDepth(4).setScale(0.8);
       await this.ui.say([
-        'うつわに うみの みずを いれて、いわの うえに おいた。',
+        'うみみずの はいった うつわを、いわの うえに おいた。',
         'あとは、ここに おいて おこう。',
         '……なにか おきるかな?'
       ]);
@@ -526,42 +816,17 @@ export class WorldScene extends Phaser.Scene {
         id: 'LE-00005',
         type: 'experiment',
         title: 'ためして いること',
-        body: 'うつわに うみのみずを いれた。\nおひさまの したで どうなる?\n(つづきは また あとで)',
+        body: 'うつわに うみみずを いれた。\nおひさまの したで どうなる?\n(つづきは また あとで)',
         experimenting: true
       });
-      G.addMinutes(30);
-      // 実験用の見た目
-      this.add.image(470, 580, 'shells').setDepth(4).setScale(0.8);
+      G.addMinutes(20);
+    } else if (!canPlace) {
+      this.ui.notify('うみみずを くんだ うつわが あれば、なにか できそう…');
     }
   }
 
   // ─────────────────────────────────────────
-  // S10 流木(IP-02)
-  // ─────────────────────────────────────────
-  private async ipDriftwood() {
-    await this.ui.say(['りゅうぼくが、ちょうど よさそうな ながさだ。']);
-    const c = await this.ui.choose([
-      { label: 'ひろう(たたきぼうに)' },
-      { label: 'もやす ように とっておく' },
-      { label: 'はなれる' }
-    ]);
-    if (c === 0 || c === 1) {
-      G.gain('棒');
-      G.gain('もえるもの');
-      await this.ui.say(['りゅうぼくを ひろった。', 'かるくて、じょうぶだ。']);
-      G.addLog({
-        id: 'LE-WOOD',
-        type: 'discovery',
-        title: 'りゅうぼく',
-        body: 'ぼうにも、もやすのにも、たてるのにも つかえそう。'
-      });
-      G.addMinutes(30);
-      this.ui.notify('ぼう を てにいれた');
-    }
-  }
-
-  // ─────────────────────────────────────────
-  // あおいの気配 その1: 砂の足跡(IP-06)
+  // あおいの気配
   // ─────────────────────────────────────────
   private async ipFootprints() {
     G.set('footprintsSeen');
@@ -576,9 +841,6 @@ export class WorldScene extends Phaser.Scene {
     G.addMinutes(15);
   }
 
-  // ─────────────────────────────────────────
-  // あおいの気配 その2: 見晴台(IP-17)
-  // ─────────────────────────────────────────
   private async ipLookout() {
     G.set('lookoutSeen');
     await this.ui.say([
@@ -596,9 +858,6 @@ export class WorldScene extends Phaser.Scene {
     G.addMinutes(20);
   }
 
-  // ─────────────────────────────────────────
-  // あおいの気配 その3: 森のざわめき
-  // ─────────────────────────────────────────
   private async ipForestEdge() {
     G.set('forestRustle');
     await this.ui.say(['もりの おくで、はっぱが ゆれた。', 'かぜじゃ ない。', '……しずかに なった。']);
@@ -606,50 +865,10 @@ export class WorldScene extends Phaser.Scene {
   }
 
   // ─────────────────────────────────────────
-  // S11 乾草と火打ち石
-  // ─────────────────────────────────────────
-  private async ipDryGrass() {
-    await this.ui.say(['かわいた くさが、カサカサと おとを たてた。']);
-    const c = await this.ui.choose([
-      { label: 'あつめる' },
-      { label: 'かんさつ する' },
-      { label: 'はなれる' }
-    ]);
-    if (c === 0) {
-      G.gain('かわいたくさ');
-      await this.ui.say(['かわいた くさを、たばに した。']);
-      G.addMinutes(20);
-      this.ui.notify('かわいた くさ を てにいれた');
-    } else if (c === 1) {
-      await this.ui.say(['ほそくて、パリパリして いる。', 'よく もえそうだ。']);
-    }
-  }
-
-  private async ipFlint() {
-    await this.ui.say(['ひかる いしが、いわの あいだに ある。']);
-    const c = await this.ui.choose([
-      { label: 'ひろう' },
-      { label: 'うちつけて みる' },
-      { label: 'はなれる' }
-    ]);
-    if (c === 0 || c === 1) {
-      G.gain('ひうちいし');
-      if (c === 1) {
-        await this.ui.say(['いしと いしを うちつけた。', 'カチッ。ちいさな ひばなが とんだ!']);
-      } else {
-        await this.ui.say(['かたくて、つめたい いしだ。']);
-      }
-      G.addMinutes(20);
-      this.ui.notify('ひうちいし を てにいれた');
-    }
-  }
-
-  // ─────────────────────────────────────────
   // S12〜S13 岩陰: 火起こし・夜越え
   // ─────────────────────────────────────────
   private async ipShelter() {
-    // 2日目朝: 実験確認への導線のみ
-    if (G.has('slept') && !G.has('saltFound')) {
+    if (G.has('slept') && !G.has('saltFound') && G.has('experimentPlaced')) {
       await this.ui.say(['あの うつわ、どう なったかな。']);
       return;
     }
@@ -657,10 +876,9 @@ export class WorldScene extends Phaser.Scene {
 
     if (!G.has('fireLit')) {
       await this.ui.say(['おおきな いわが、かぜを ふせいで いる。', 'ここなら、ねむれそうだ。']);
-      const canFire =
-        G.hasItem('かわいたくさ') && G.hasItem('ひうちいし');
+      const canFire = G.hasItem('かわいたくさ') && G.hasItem('ひうちいし');
       const c = await this.ui.choose([
-        { label: 'ひを おこす', disabled: !canFire },
+        { label: 'ひを おこす(くさ+ひうちいし)', disabled: !canFire },
         { label: 'すわって やすむ' },
         { label: 'はなれる' }
       ]);
@@ -670,15 +888,11 @@ export class WorldScene extends Phaser.Scene {
         await this.ui.say(['なみの おとが、とおくに きこえる。']);
         G.addMinutes(30);
       } else if (!canFire && c === 2) {
-        // さりげないヒント
-        if (!G.hasItem('かわいたくさ') || !G.hasItem('ひうちいし')) {
-          this.ui.notify('いわばの ほうで、なにか カサカサ おとが する…');
-        }
+        this.ui.notify('みなみの いわばに、かわいた くさと ひかる いしが あった…');
       }
       return;
     }
 
-    // 火がついている: 夜なら眠れる
     if (G.phase === 'night' && !G.has('slept')) {
       await this.ui.say([
         'ひが、ぱちぱちと はぜている。',
@@ -693,7 +907,6 @@ export class WorldScene extends Phaser.Scene {
       if (c === 0) {
         await this.nightCrossing();
       } else if (c === 1) {
-        // 静かな瞬間(設計原則)
         this.ui.busy = true;
         await this.wait(2600);
         this.ui.busy = false;
@@ -709,8 +922,8 @@ export class WorldScene extends Phaser.Scene {
   }
 
   private async lightFire() {
+    G.remove('かわいたくさ'); // くさは消費、いしは残る
     await this.ui.say(['かわいた くさを おいて、ひうちいしを かまえた。']);
-    // 3〜5回失敗してから着火(一発成功させない)
     this.ui.busy = true;
     const flash = this.add
       .rectangle(480, 320, 960, 640, 0xfff2cc, 0)
@@ -731,7 +944,7 @@ export class WorldScene extends Phaser.Scene {
     this.ui.busy = false;
     await this.ui.say(['もういちど。もういちど。', '……ついた。']);
     G.set('fireLit');
-    this.campfireSprite = this.add.image(950, 1035, 'campfire').setDepth(6);
+    this.campfireSprite = this.add.image(930, 955, 'campfire').setDepth(6);
     this.tweens.add({
       targets: this.campfireSprite,
       scaleY: { from: 1, to: 1.08 },
@@ -745,22 +958,22 @@ export class WorldScene extends Phaser.Scene {
       title: 'はじめての ひ',
       body: 'ひうちいし + かわいた くさ。\nなんどか やったら ついた。\n★ あったかい'
     });
-    // 夜へ向けて時間を進める(アクション駆動)
     if (G.minutes < 19 * 60) G.setTime(1, 19, 30);
     else G.addMinutes(30);
     this.applyPhaseTint();
   }
 
-  /** S13 夜越え(メタ困りごと) — 第一幕の山場 */
   private async nightCrossing() {
     const cam = this.cameras.main;
     this.ui.busy = true;
     cam.fadeOut(1500, 20, 24, 40);
     await this.wait(1700);
-    await this.uiSayDuringFade([
+    this.ui.busy = false;
+    await this.ui.say([
       'ひが、ゆっくり ちいさくなる。',
       'ゆめの なかで、なみの おとが きこえる。'
     ]);
+    this.ui.busy = true;
     G.set('slept');
     G.addLog({
       id: 'LE-00006',
@@ -772,14 +985,8 @@ export class WorldScene extends Phaser.Scene {
     this.wakeUpDay2(false);
   }
 
-  private async uiSayDuringFade(lines: string[]) {
-    this.ui.busy = false;
-    await this.ui.say(lines);
-    this.ui.busy = true;
-  }
-
   // ─────────────────────────────────────────
-  // S14 2日目朝: 塩の結晶 ⭐ ご褒美
+  // S14 2日目朝: 塩の結晶 ⭐
   // ─────────────────────────────────────────
   private async wakeUpDay2(tired: boolean) {
     G.setTime(2, 7, 0);
@@ -799,13 +1006,12 @@ export class WorldScene extends Phaser.Scene {
       await this.ui.say(['あさの ひかり。', 'よく ねむれた。']);
     }
 
-    // あおいの気配 その4: 朝の人影
+    // あおいの気配 その4
     await this.ui.say(['……とおくの もりに、ひとかげの ような ものが みえた きがした。']);
 
     if (G.has('experimentPlaced')) {
       this.ui.notify('Log: じっけんちゅうの ことに、へんかが あったみたい');
-      // 殻がきらめく
-      this.shellSparkle = this.add.particles(470, 570, 'dot', {
+      this.shellSparkle = this.add.particles(470, 564, 'dot', {
         speed: { min: 10, max: 30 },
         scale: { start: 0.7, end: 0 },
         lifespan: 900,
@@ -813,7 +1019,6 @@ export class WorldScene extends Phaser.Scene {
         alpha: { start: 0.9, end: 0 }
       });
       this.shellSparkle.setDepth(9);
-      // 実験確認POI
       this.addPoi({
         id: 'salt',
         x: 470,
@@ -824,7 +1029,6 @@ export class WorldScene extends Phaser.Scene {
         onInteract: () => this.ipSalt()
       });
     } else {
-      // 実験していなかった場合は雨へ直行(短縮ルート)
       this.time.delayedCall(30000, () => this.rainEvent());
     }
   }
@@ -847,24 +1051,21 @@ export class WorldScene extends Phaser.Scene {
       type: 'discovery',
       title: 'みつけた! しお',
       body:
-        'うみのみずを ほしたら、しろい つぶつぶ。\nなめると しょっぱい。しお!\n★ うみのみずは、しょっぱいものと みずで できていたんだ'
+        'うみみずを ほしたら、しろい つぶつぶ。\nなめると しょっぱい。しお!\n★ うみみずは、しょっぱいものと みずで できていたんだ'
     });
-    // ★ふしぎ回収: S4の問い「どうして しょっぱい?」
     G.resolvePending('LE-00002', 'LE-00007');
     const solved = G.find('LE-00002');
     if (solved) await this.ui.hodoketa(solved);
 
-    // 雨イベントを予約
     this.time.delayedCall(35000, () => this.rainEvent());
     this.ui.notify('もう すこし、しまを あるいて みよう');
   }
 
   // ─────────────────────────────────────────
-  // S15 雨の到来(IP-20, IP-22 予兆)
+  // S15 雨(IP-20, IP-22 予兆)
   // ─────────────────────────────────────────
   private async rainEvent() {
     if (G.has('ended') || this.ui.busy) {
-      // UIが開いていたら少し後に再試行
       this.time.delayedCall(5000, () => this.rainEvent());
       return;
     }
@@ -880,14 +1081,18 @@ export class WorldScene extends Phaser.Scene {
       title: 'あめの まえぶれ',
       body: 'かぜが しめる。とりが かえる。\nそのあと、あめが きた。'
     });
+    const hasLeaf = G.hasItem('おおきなはっぱ');
     const c = await this.ui.choose([
-      { label: 'おおきな はっぱを あつめる(あまみずを うける)' },
+      {
+        label: hasLeaf
+          ? 'おおきな はっぱで あまみずを うける'
+          : 'はっぱを さがして あまみずを うける'
+      },
       { label: 'たきびを まもる' },
       { label: 'いわかげに にげる' },
       { label: 'なにも しない' }
     ]);
 
-    // 雨演出
     this.startRain();
     await this.ui.say(['あめが、ふりはじめた。']);
 
@@ -929,7 +1134,7 @@ export class WorldScene extends Phaser.Scene {
       });
     }
 
-    // 焚き火の結末(Stage 1 v1.1: 「はい(灰)」の語を必ず残す → Stage 2 薬草畑への伏線)
+    // Stage 1 v1.1: 「はい(灰)」の語を必ず残す(Stage 2 への長距離伏線)
     if (fireWasLit && !fireSaved) {
       await this.ui.say(['たきびは、きえて しまった。', 'あとには、しろい はいが のこった。']);
       G.addLog({
@@ -949,14 +1154,7 @@ export class WorldScene extends Phaser.Scene {
     this.rainGroup = this.add.group();
     for (let i = 0; i < 70; i++) {
       const r = this.add
-        .rectangle(
-          Math.random() * 960,
-          Math.random() * 640,
-          2,
-          14,
-          0xa7c8d8,
-          0.7
-        )
+        .rectangle(Math.random() * 960, Math.random() * 640, 2, 14, 0xa7c8d8, 0.7)
         .setScrollFactor(0)
         .setDepth(45);
       this.rainGroup.add(r);
@@ -975,7 +1173,7 @@ export class WorldScene extends Phaser.Scene {
   }
 
   // ─────────────────────────────────────────
-  // 60分後: つづく(Stage 2 へ)
+  // つづく(Stage 2 へ)
   // ─────────────────────────────────────────
   private async ending() {
     G.set('ended');
@@ -986,13 +1184,17 @@ export class WorldScene extends Phaser.Scene {
     await this.wait(2200);
 
     const c = this.add.container(0, 0).setScrollFactor(0).setDepth(200);
-    c.add(this.add.rectangle(480, 320, 960, 640, 0x2a3348));
+    c.add(this.add.rectangle(480, 320, 960, 640, 0x3a4258));
+    const card = this.add.graphics();
+    card.fillStyle(0xe0cba4, 1).fillRoundedRect(480 - 380, 90, 760, 470, 34);
+    card.fillStyle(0xfff8ec, 1).fillRoundedRect(480 - 375, 95, 750, 460, 30);
+    c.add(card);
     c.add(
       this.add
         .text(480, 150, 'だいいちまく 「みずの ものがたり」', {
           fontFamily: FONT,
           fontSize: '26px',
-          color: '#faf5e6'
+          color: '#4a3f2e'
         })
         .setOrigin(0.5)
     );
@@ -1009,7 +1211,7 @@ export class WorldScene extends Phaser.Scene {
         .text(480, 300, learned.map((s) => `・${s}`).join('\n'), {
           fontFamily: FONT,
           fontSize: '18px',
-          color: '#d8cfae',
+          color: '#6b5f47',
           lineSpacing: 10,
           align: 'left'
         })
@@ -1021,16 +1223,16 @@ export class WorldScene extends Phaser.Scene {
           480,
           455,
           `★ まだの といかけ: ${G.pendingList.length}こ   ✨ ほどけた: ${G.resolvedList.length}こ`,
-          { fontFamily: FONT, fontSize: '17px', color: '#e8c96a' }
+          { fontFamily: FONT, fontSize: '17px', color: '#b8891e' }
         )
         .setOrigin(0.5)
     );
     c.add(
       this.add
-        .text(480, 530, 'つづく ―― Stage 2「あおいの しま」', {
+        .text(480, 522, 'つづく ―― Stage 2「あおいの しま」', {
           fontFamily: FONT,
           fontSize: '22px',
-          color: '#faf5e6'
+          color: '#4a3f2e'
         })
         .setOrigin(0.5)
     );
@@ -1040,7 +1242,7 @@ export class WorldScene extends Phaser.Scene {
   }
 
   // ─────────────────────────────────────────
-  // update: 移動と近接判定
+  // update
   // ─────────────────────────────────────────
   update() {
     if (!this.player?.body) return;
@@ -1055,19 +1257,13 @@ export class WorldScene extends Phaser.Scene {
     }
     this.player.setVelocity(vx, vy);
 
-    // 近接POI
     this.nearPoi = null;
     if (!this.ui.busy && !G.has('ended')) {
       let best: Poi | null = null;
       let bestD = Infinity;
       for (const p of this.pois) {
         if (!p.active()) continue;
-        const d = Phaser.Math.Distance.Between(
-          this.player.x,
-          this.player.y,
-          p.x,
-          p.y
-        );
+        const d = Phaser.Math.Distance.Between(this.player.x, this.player.y, p.x, p.y);
         if (d < p.radius && d < bestD) {
           best = p;
           bestD = d;
@@ -1076,17 +1272,14 @@ export class WorldScene extends Phaser.Scene {
       this.nearPoi = best;
     }
     if (this.nearPoi) {
-      this.prompt
-        .setVisible(true)
-        .setText(`E: ${this.nearPoi.label}`)
-        .setPosition(this.nearPoi.x - 30, this.nearPoi.y - 60);
+      this.showPrompt(`E: ${this.nearPoi.label}`, this.nearPoi.x, this.nearPoi.y - 58);
       if (Phaser.Input.Keyboard.JustDown(this.wasd.E)) {
         const poi = this.nearPoi;
-        this.prompt.setVisible(false);
+        this.promptC.setVisible(false);
         poi.onInteract();
       }
     } else {
-      this.prompt.setVisible(false);
+      this.promptC.setVisible(false);
     }
   }
 

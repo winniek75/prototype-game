@@ -54,7 +54,7 @@ class GameState {
   speed = 2;
 
   entries: LogEntry[] = [];
-  inventory = new Set<string>();
+  inventory = new Map<string, number>();
   flags = new Set<string>();
 
   reset() {
@@ -62,7 +62,7 @@ class GameState {
     this.day = 1;
     this.speed = 2;
     this.entries = [];
-    this.inventory = new Set();
+    this.inventory = new Map();
     this.flags = new Set();
   }
 
@@ -75,10 +75,20 @@ class GameState {
   }
 
   hasItem(item: string) {
-    return this.inventory.has(item);
+    return (this.inventory.get(item) ?? 0) > 0;
   }
-  gain(item: string) {
-    this.inventory.add(item);
+  count(item: string) {
+    return this.inventory.get(item) ?? 0;
+  }
+  gain(item: string, n = 1) {
+    this.inventory.set(item, this.count(item) + n);
+    bus.emit('inventory');
+    bus.emit('item-gained', item);
+  }
+  remove(item: string, n = 1) {
+    const c = this.count(item) - n;
+    if (c > 0) this.inventory.set(item, c);
+    else this.inventory.delete(item);
     bus.emit('inventory');
   }
 
